@@ -307,6 +307,43 @@ L.HULL_COLS = ['#d9a441','#e8e1cf','#3f9fd9','#e05a7a','#6fae4f','#8a5a2b'];
 
 </script>
 <script>
+/* ---- stats.js ---- */
+// Lure: optional anonymous play statistics through Umami (https://umami.is).
+// Off while STATS_ID is empty. Sends only event names, fish and boater ids and small numbers:
+// never the angler name or anything the player types. Umami sets no cookies and honours Do Not Track.
+const STATS_ID = '716cb985-a77d-4db9-8462-5208072e4c0c';
+const STATS_SRC = 'https://cloud.umami.is/script.js';
+const statQ = [];
+function track(name, data) {
+  if (!STATS_ID) return;
+  try {
+    if (window.umami && typeof window.umami.track === 'function') window.umami.track(name, data);
+    else if (statQ.length < 40) statQ.push([name, data]);
+  } catch (e) {}
+}
+// Called from hud() while a run is on screen. S.pt is total play time for this save, in seconds.
+function statTick(dt) {
+  if (!S) return;
+  S.pt = (S.pt || 0) + dt;
+  if (!STATS_ID) return;
+  for (const m of [5, 15, 30, 60, 120]) if (S.pt >= m * 60 && !S.flags['pt' + m]) { S.flags['pt' + m] = 1; track('playtime', { min: m, day: S.day }); }
+}
+function statEnd(kind) {
+  track('ending', { kind, day: S.day, species: Object.keys(S.jr).length, mut: Math.round(S.mut), home: S.deliv.length, lake: S.sacr.length, min: Math.round((S.pt || 0) / 60) });
+}
+(function () {
+  if (!STATS_ID) return;
+  try {
+    const s = document.createElement('script');
+    s.defer = true; s.src = STATS_SRC;
+    s.setAttribute('data-website-id', STATS_ID); s.setAttribute('data-do-not-track', 'true');
+    s.onload = () => { while (statQ.length) { const q = statQ.shift(); try { window.umami.track(q[0], q[1]); } catch (e) {} } };
+    document.head.appendChild(s);
+  } catch (e) {}
+})();
+
+</script>
+<script>
 /* ---- draw.js ---- */
 // Lure: drawing. Everything is drawn in code: the lake, boats, fish and the thing below.
 const TAU = Math.PI * 2;
@@ -862,6 +899,7 @@ function updReel(dt) {
 function caught(f) {
   G.reel = null; if (G.bob) splash(G.bob.x, G.bob.y, .8); G.bob = null;
   const first = !S.jr[f.id]; S.jr[f.id] = (S.jr[f.id] || 0) + 1; S.weird += f.w; S.caught++;
+  if (first) track('new-fish', { fish: f.id, zone: f.z, species: Object.keys(S.jr).length, day: S.day });
   const len = Math.round(rnd(f.len[0], f.len[1]));
   [523, 659, 784].forEach((n, i) => setTimeout(() => tone(n, .16, 'triangle', .07), i * 90));
   if (S.derby) derbyCatch(f);
@@ -944,6 +982,7 @@ function startBoss(why) {
   G.boss = { x: S.x + Math.cos(ba) * 430, y: S.y + Math.sin(ba) * 430, a: S.a, t: 0, dur: 20 + n * 4, sp: 116 + n * 10, dis: 0, tx: 0, ty: 0, n, beat: 0 };
   if (S.party.includes('wren') && !S.flags.wren) G.boss.wrenAt = 4;
   G.shake = 14; thump(); toast(why || L.BOSS_IN[Math.min(n, L.BOSS_IN.length - 1)], 1);
+  track('boss', { n, day: S.day, party: S.party.length });
 }
 function updBoss(dt) {
   const b = G.boss; b.t += dt;
@@ -957,12 +996,13 @@ function updBoss(dt) {
   if (b.t >= b.dur) bossEnd();
 }
 function bossEnd() {
-  const n = G.boss.n; G.boss = null; S.bossN++; S.dread = 0;
+  const n = G.boss.n; G.boss = null; S.bossN++; S.dread = 0; track('boss-escape', { n });
   toast('You lost it. For now.'); note(L.BOSS_NOTE[Math.min(n, L.BOSS_NOTE.length - 1)]);
   if (Math.random() < .5) gotRock('It left something behind in your wake: a cool rock, warm to the touch.');
 }
 function bossCatch() {
-  G.boss = null; S.bossN++; S.dread = 20; G.shake = 24; thump(); let msg;
+  const bn = G.boss ? G.boss.n : S.bossN, cost = S.party.length ? 'friend' : S.cooler.length ? 'cooler' : 'pulled-under';
+  G.boss = null; S.bossN++; S.dread = 20; G.shake = 24; thump(); let msg; track('boss-caught', { n: bn, cost });
   if (S.party.length) {
     const id = pick(S.party); S.party = S.party.filter(p => p !== id); S.lost.push(id);
     msg = 'It rose under the fleet and took ' + npcById(id).name + '. Just like that. The water closed over their boat like a mouth.';
@@ -990,6 +1030,7 @@ function throwItem(k) {
 }
 function sacrifice(id) {
   const n = npcById(id), p = G.npcP[id];
+  track('sacrifice', { who: id, boss: G.boss ? 'yes' : 'no' });
   S.party = S.party.filter(x => x !== id); S.sacr.push(id); S.mut = Math.min(100, S.mut + 10); S.dread = 0; S.weird += 4; G.cd.calm = G.t + 90;
   if (G.boss) { G.boss = null; S.bossN++; }
   G.shake = 16; thump(); if (p) splash(p.x, p.y, 2.2);
@@ -999,15 +1040,15 @@ function sacrifice(id) {
 function mutCheck() {
   const f = S.flags, m = S.mut;
   if (m >= 20 && !f.m20) { f.m20 = 1; toast('Your arm itches where you hold the rod.'); }
-  if (m >= 35 && !f.m35) { f.m35 = 1; note('The rod is part of my arm now. I do not remember when that happened.');
+  if (m >= 35 && !f.m35) { f.m35 = 1; track('mutation', { stage: 35, day: S.day }); note('The rod is part of my arm now. I do not remember when that happened.');
     dialog({ name: S.name, pic: 'you', text: 'You try to set the rod down to stretch. It does not come off. It has not come off for a while. The grip has grown into your palm, and the reel clicks when you flex your fingers.\n\nWhen did that happen?', opts: [{ l: 'Keep fishing' }] }); }
   if (m >= 55 && !f.m55) { f.m55 = 1; toast('Gills, on your neck. Breathing is easier now. That should worry you more than it does.', 1); }
   if (m >= 75 && !f.m75) {
-    f.m75 = 1; const left = S.party.map(id => npcById(id).name); S.party = [];
+    f.m75 = 1; track('mutation', { stage: 75, day: S.day }); const left = S.party.map(id => npcById(id).name); S.party = [];
     note('The boat has a pulse. I am the boat. People row away when they see me.');
     dialog({ name: S.name, pic: 'you', text: 'The boat is warm. The boat has a pulse. When you knock on the hull, you feel it in your knuckles from the inside.\n\nYou are the boat now. The things below will pay you less attention. People will not talk to you anymore, and you can no longer see their doors.' + (left.length ? '\n\n' + left.join(' and ') + ' row away from you, screaming.' : ''), opts: [{ l: 'Fine' }] });
   }
-  if (m >= 100 && !f.m100) { f.m100 = 1; note('Something in me opened like a gill the size of a door.');
+  if (m >= 100 && !f.m100) { f.m100 = 1; track('mutation', { stage: 100, day: S.day }); note('Something in me opened like a gill the size of a door.');
     dialog({ name: S.name, pic: 'you', text: 'Something in you opens like a gill the size of a door. You could roll over now and look underneath the lake.\n\nPress C, or the Capsize button.', opts: [{ l: 'Look beneath' , fn: () => capsize() }, { l: 'Not yet' }] }); }
   if (f.m100) S.mut = 100; else if (f.m75) S.mut = Math.max(75, S.mut);
 }
@@ -1015,6 +1056,7 @@ function capsize() {
   if (!S || S.mut < 100) { toast('You cannot do that. Yet.'); return; }
   if (G.mode !== 'play') return;
   G.caps = !G.caps; G.shake = 8; splash(S.x, S.y, 1.5);
+  if (G.caps && !S.flags.sCaps) { S.flags.sCaps = 1; track('capsize', { day: S.day }); }
   toast(G.caps ? 'You roll the boat over. Underneath, the lake is lit like a cathedral.' : 'You roll back up into the air.', 1);
 }
 function derbyCatch(f) {
@@ -1146,7 +1188,7 @@ function drawCardArt(t) {
   drawFish(c, f, w / 2, h / 2 + (f.legs || f.tent ? -14 : 0), size, t);
 }
 function showNeck() {
-  G.pendNeck = false; G.mode = 'card'; G.card = { neck: true, f: { w: 0 } };
+  G.pendNeck = false; G.mode = 'card'; G.card = { neck: true, f: { w: 0 } }; track('necklace', { day: S.day });
   $('cardT').textContent = 'You found enough cool rocks to make a sweet necklace!';
   $('cardChips').innerHTML = '<span class="chip new">5 / 5 cool rocks</span>'; $('cardDesc').textContent = '*It does nothing but look fly!';
   const box = $('cardBtns'); box.innerHTML = ''; const b = document.createElement('button'); b.className = 'pb red'; b.textContent = 'Put it on'; b.onclick = () => cardAct('neck'); box.appendChild(b);
@@ -1165,7 +1207,7 @@ function afterCatch(f) {
   if (S.party.length >= 2 && !S.derby && G.t > (G.cd.derby || 0) && Math.random() < .35) offerDerby();
 }
 function realize() {
-  S.flags.real = 1; G.hot = []; save();
+  S.flags.real = 1; G.hot = []; save(); track('realize', { day: S.day, caught: S.caught });
   note('I do not know how I got to this lake. The dock is gone. I need to find my way back to shore.');
   dialog({ name: 'Wait.', pic: 'you', text: 'You reach for your phone to check the time. It is not in your pocket. You try to remember the drive here, and there is no drive.\n\nYou look back toward the dock. There is only fog.\n\nYou do not know how you got to this lake.', opts: [{ l: 'Find a way back to shore', fn: () => toast('The dock is gone. Other boats are out here somewhere.', 1) }] });
 }
@@ -1179,6 +1221,7 @@ function derbyResult() {
   const rows = Object.entries(d.them).map(([id, p]) => [npcById(id).name, p]).concat([['You', d.you]]).sort((a, b) => b[1] - a[1]);
   const won = rows[0][0] === 'You';
   if (won) { S.wins++; gotRock('Derby prize: a very cool rock.'); }
+  track('derby', { won: won ? 'yes' : 'no', pts: d.you });
   dialog({ name: 'Weird Fish Derby', pic: 'lake', sub: 'final scores', text: rows.map((r, i) => (i + 1) + '. ' + r[0] + ' · ' + r[1] + ' pts').join('\n') + '\n\n' + (won ? 'You win! Your fleet grumbles and pays up.' : rows[0][0] + ' wins and will not stop talking about it.'), opts: [{ l: 'Good game' }] });
 }
 function interact() {
@@ -1192,7 +1235,7 @@ function talkNpc(id) {
   if (S.mut >= 75) { dialog({ n, text: n.name + ' sees you coming and rows hard the other way. You hear them praying in a language you almost know.', opts: [{ l: 'Give them to the lake', fn: () => sacrifice(id) }, { l: 'Let them go' }] }); return; }
   if (inP) { dialog({ n, text: pick(n.chat) + (n.portal ? '\n\n' + n.hint : ''), opts: [{ l: 'Keep rowing' }, { l: 'Give them to the lake', fn: () => confirmSac(id) }] }); return; }
   const opts = [];
-  if (S.party.length < 4) opts.push({ l: 'Join my fleet', fn: () => { S.party.push(id); toast(n.name + ' joins your fleet.'); note(n.name + ' (' + n.era + ') is rowing with me now.'); } });
+  if (S.party.length < 4) opts.push({ l: 'Join my fleet', fn: () => { S.party.push(id); track('join', { who: id, day: S.day }); toast(n.name + ' joins your fleet.'); note(n.name + ' (' + n.era + ') is rowing with me now.'); } });
   else opts.push({ l: 'Fleet is full', dis: true });
   if (S.cooler.length) opts.push({ l: 'Trade a fish', fn: () => trade(id) });
   opts.push({ l: 'Give them to the lake', fn: () => confirmSac(id) });
@@ -1237,7 +1280,7 @@ function visitIsle(id) {
   dialog({ name: is.name, sub: is.era, pic: 'isle:' + id, text, opts: who ? [{ l: 'Take ' + npcById(who).name + ' home', fn: () => deliver(who, is) }, { l: 'Not yet' }] : [{ l: 'Leave' }] });
 }
 function deliver(id, is) {
-  const n = npcById(id); S.party = S.party.filter(p => p !== id); S.deliv.push(id);
+  const n = npcById(id); S.party = S.party.filter(p => p !== id); S.deliv.push(id); track('deliver', { who: id, total: S.deliv.length, day: S.day });
   if (n.reward === 'rod') S.rod++; else if (n.reward === 'lantern') S.lantern = true; else if (n.reward === 'cooler') S.cap += 4; else if (n.reward === 'sonar') S.sonar = 1; else if (n.reward === 'map') S.map = true;
   note('Took ' + n.name + ' home to ' + is.era + '.'); tone(660, .2, 'triangle', .06); setTimeout(() => tone(990, .3, 'triangle', .06), 150);
   dialog({ n, text: n.bye, opts: [{ l: 'Goodbye, ' + n.name }] }); save();
@@ -1322,6 +1365,7 @@ function hud(dt) {
   if (G.mode === 'card' && G.card) drawCardArt(G.t);
   if (G.mode === 'play' && G.pendNeck) showNeck();
   else if (G.mode === 'play' && DQ.length) nextDlg();
+  statTick(dt);
   hudT -= dt; if (hudT > 0) return; hudT = .15;
   setBar('hun', S.hunger); setBar('mut', S.mut); setBar('drd', G.boss ? 100 : S.dread);
   document.body.classList.toggle('modal', G.mode === 'dlg' || G.mode === 'card' || G.mode === 'sheet');
@@ -1352,8 +1396,8 @@ function endText(kind) {
   const pure = !S.sacr.length && !S.deliv.length && !S.lost.length && !S.party.length;
   return 'You ran out of pages. ' + (pure ? 'You never got involved, never picked a side, never stopped fishing.' : 'You got tangled up in other people\'s stories now and then, but mostly, you fished.') + '\n\nThe sky opens like the lid of a tackle box and pulls you up into it. You wake up exactly where the trip began, on the dock, in the sun. The first page of your journal now says, in handwriting that is not yours:';
 }
-function endGame(kind) { G.mode = 'end'; S.ended = kind; G.boss = null; G.caps = false; try { localStorage.removeItem(KEY); } catch (e) {} showEnd(kind); }
-function endReel() { G.mode = 'end'; S.ended = 'reel'; G.boss = null; G.sky = .01; G.skyDone = false; try { localStorage.removeItem(KEY); } catch (e) {} toast('The sky is opening.', 1); }
+function endGame(kind) { statEnd(kind); G.mode = 'end'; S.ended = kind; G.boss = null; G.caps = false; try { localStorage.removeItem(KEY); } catch (e) {} showEnd(kind); }
+function endReel() { statEnd('reel'); G.mode = 'end'; S.ended = 'reel'; G.boss = null; G.sky = .01; G.skyDone = false; try { localStorage.removeItem(KEY); } catch (e) {} toast('The sky is opening.', 1); }
 function showEnd(kind) {
   const e = ENDS[kind]; $('endT').textContent = e.t; $('endBig').textContent = e.big; $('endText').textContent = endText(kind);
   if (kind === 'reel') $('endText').after($('endBig'));
@@ -1391,8 +1435,8 @@ function load() { try { const s = localStorage.getItem(KEY); return s ? JSON.par
 function save() { if (!S || S.ended) return; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
 function restore(o) { const b = newState(o); return Object.assign(b, o, { flags: Object.assign({}, o.flags) }); }
 $('bNew').onclick = () => { au(); const nm = $('nm').value.trim() || 'Pat'; begin(newState({ name: nm.slice(0, 14), hat: pick_.hat, hull: pick_.hull }));
-  toast('Day 1. A beautiful morning on Little Gourd Lake.'); setTimeout(() => { if (G.mode === 'play' && !S.flags.c1) toast('Bubbles on the water mean fish. Press Space or Cast to throw your line.'); }, 3500); };
-$('bCont').onclick = () => { au(); const s = load(); if (s) { begin(restore(s)); toast('Back on the lake. Day ' + S.day + '.'); } };
+  track('start', { how: 'new' }); toast('Day 1. A beautiful morning on Little Gourd Lake.'); setTimeout(() => { if (G.mode === 'play' && !S.flags.c1) toast('Bubbles on the water mean fish. Press Space or Cast to throw your line.'); }, 3500); };
+$('bCont').onclick = () => { au(); const s = load(); if (s) { begin(restore(s)); track('start', { how: 'continue', day: S.day }); toast('Back on the lake. Day ' + S.day + '.'); } };
 $('bAgain').onclick = () => { S = null; G.mode = 'title'; $('end').classList.add('hidden'); $('title').classList.remove('hidden'); $('bCont').classList.add('hidden'); $('tagl').textContent = 'A relaxing fishing game?'; };
 $('snd').onclick = () => { au(); G.mute = !G.mute; $('snd').textContent = G.mute ? 'Sound off' : 'Sound on'; };
 
