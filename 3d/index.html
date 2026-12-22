@@ -6404,7 +6404,9 @@ function start(data) {
 }
 try { window.claude && window.claude.hot && window.claude.hot.snapshot && window.claude.hot.snapshot(() => ({ S: S && !S.ended ? S : null })); } catch (e) {}
 const hotApi = window.claude && window.claude.hot;
-if (hotApi && hotApi.ready) hotApi.ready(start); else start((hotApi && hotApi.data) || {});
+// Wait for vr.js, the last script: on a slow connection a frame could otherwise run before it has loaded.
+function boot() { if (hotApi && hotApi.ready) hotApi.ready(start); else start((hotApi && hotApi.data) || {}); }
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 addEventListener('beforeunload', save);
 
 </script>
